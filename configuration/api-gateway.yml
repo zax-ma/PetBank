@@ -1,0 +1,50 @@
+spring:
+    application:
+      name: api-gateway
+    main:
+      allow-bean-definition-overriding: true
+      web-application-type: REACTIVE
+  
+    security:
+      oauth2:
+        resourceserver:
+          jwt:
+            issuer-uri: http://localhost:8181/realms/pcrealm
+  
+    cloud:
+      gateway:
+        server:
+          webflux:
+            routes:
+              - id: discovery-server
+                uri: http://localhost:8001
+                predicates:
+                  - Path=/eureka/web
+                filters:
+                  - SetPath=/
+              - id: discovery-server-static
+                uri: http://localhost:8001
+                predicates:
+                  - Path=/eureka/**
+              - id: issuing-bank
+                uri: lb://iss
+                predicates:
+                  - Path=/iss/api/**
+              - id: sales-point
+                uri: lb://salespoint
+                predicates:
+                  - Path=/salespoint/api/**
+              - id: processing-center
+                uri: lb://processing
+                predicates:
+                  - Path=/processing/api/**
+
+logging:
+  level:
+    org.springframework.cloud.gateway: DEBUG
+  
+eureka:
+  client:
+    registryFetchIntervalSeconds: 5
+    service-url:
+      defaultZone: http://eureka:eureka@localhost:8001/eureka/

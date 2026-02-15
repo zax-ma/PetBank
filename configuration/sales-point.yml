@@ -1,0 +1,47 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5433/db.processing
+    username: apple
+    password: postgres
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+    show-sql: true
+
+  liquibase:
+    enabled: false
+    change-log: classpath:db/changelog/changelog-master.xml
+    contexts: development       # (опционально) контексты изменений
+    default-schema: pos
+    drop-first: false
+
+  application:
+    name: sales-point
+  cloud:
+    discovery:
+      enabled: true
+  feign:
+    hystrix:
+      enabled: false    
+
+server:
+  port: 8082
+
+eureka:
+  client:
+    service-url:
+      defaultZone: http://eureka:eureka@localhost:8001/eureka/
+
+redis:
+  host: localhost
+  port: 6379
+  password:
+  timeout: 2000ms
+
+logging:
+  level:
+    org.pos.client: DEBUG
+    feign: DEBUG
