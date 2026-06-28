@@ -1,0 +1,41 @@
+version: '3.8'
+services:
+  redis-1:
+    image: redis:7-alpine
+    container_name: redis-1
+    command: redis-server --port 7000 --cluster-enabled yes --cluster-config-file nodes.conf --cluster-node-timeout 5000 --appendonly yes
+    ports:
+      - "7000:7000"
+      - "17000:17000"
+    networks:
+      redis-net:
+        ipv4_address: 172.20.0.11
+
+  redis-2:
+    image: redis:7-alpine
+    container_name: redis-2
+    command: redis-server --port 7001 --cluster-enabled yes --cluster-config-file nodes.conf --cluster-node-timeout 5000 --appendonly yes
+    ports:
+      - "7001:7001"
+      - "17001:17001"
+    networks:
+      redis-net:
+        ipv4_address: 172.20.0.12
+
+  redis-3:
+    image: redis:7-alpine
+    container_name: redis-3
+    command: redis-server --port 7002 --cluster-enabled yes --cluster-config-file nodes.conf --cluster-node-timeout 5000 --appendonly yes
+    ports:
+      - "7002:7002"
+      - "17002:17002"
+    networks:
+      redis-net:
+        ipv4_address: 172.20.0.13
+
+networks:
+  redis-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
