@@ -2,47 +2,56 @@ package by.petbank.antifraud.gateway.controller;
 
 import by.petbank.antifraud.gateway.KafkaTelemetryDispatcher;
 import by.petbank.antifraud.gateway.config.JacksonConfig;
+import by.petbank.antifraud.gateway.exception.JsonProcessingException;
+import by.petbank.antifraud.gateway.model.telemetry.TelemetryBatchContext;
 import by.petbank.antifraud.gateway.service.ClientSessionService;
 import by.petbank.antifraud.gateway.service.RateLimiterService;
+import by.petbank.antifraud.gateway.utils.NetworkUtils;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-
+@Slf4j
+@RestController
+@RequestMapping("/api/v1/telemetry")
 @RequiredArgsConstructor
-public class AntifraudGatewayController {
+public class TelemetryGatewayController {
     private final KafkaTelemetryDispatcher kafkaTelemetryDispatcher;
     private final ClientSessionService sessionService;
     private final RateLimiterService rateLimiterService;
     private final ObjectMapper mapper = JacksonConfig.getOptimizedMapper();
 
-    public HttpResponse handleBioMetricsRequest(HttpRequest request, byte[] rawBody) {
-        // 1. Метод извлечения контекста
-        String clientIp = NetworkUtils.getRealIp(request);
+    @PostMapping("/biometrics")
+    public ResponseEntity<String> handleBioMetricsRequest(HttpServletRequest request,
+                                                                @RequestBody byte[] rawBody) {
 
-        // 2. Метод авторизации
-        if (!TokenUtils.isValidJwt(request.getHeader("Authorization"))) {
-            return HttpResponse.status(401);
+        String clientIp = NetworkUtils.getRealIp(request);
+        if (rateLimiterService.isBruteForce(clientIp, "/biometrics")) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body("Превышено допустимое количество запросов с одного IP");
         }
 
         try {
-            // 3. Метод синтаксической проверки (Blackbird мгновенно читает структуру)
-            BioEvent bioEvent = mapper.readValue(rawBody, BioEvent.class);
+            TelemetryBatchContext batchEvent = mapper.readValue(rawBody, TelemetryBatchContext.class);
+            String retailId = sessionService.getRetailIdBySession(batchEvent.sessionId());
+            String routingKey = (retailId != null) ? retailId : "preauth:" + batchEvent.sessionId();
 
-            // 4. Метод защиты от брутфорса/флуда (тот самый Rate Limiter в Redis)
-            if (rateLimiterService.isBruteForce(bioEvent.retailId(), "/biometrics")) {
-                return HttpResponse.status(429); // Too Many Requests
+            if (rateLimiterService.isIdRateLimited(routingKey, "/biometrics")) {
+                return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body("Превышено допустимое количество запросов на проверку сессии");
             }
 
-            // 5. Метод асинхронной маршрутизации в Kafka
-            kafkaDispatcher.sendToKafka("antifraud-bio-events", bioEvent.retailId(), rawBody);
-
-            return HttpResponse.status(202); // 202 Accepted — мобилка свободна
+            kafkaTelemetryDispatcher.sendTelemetryAsync(routingKey, rawBody);
+            return ResponseEntity.status(HttpStatus.ACCEPTED).body("Accepted");
 
         } catch (JsonProcessingException e) {
-            // Сюда попадает синтаксический мусор от злоумышленников
-            return HttpResponse.status(400).body("Invalid data structure");
+                return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Недопустимая структура данных");
         }
     }
 }
+

@@ -1,4 +1,4 @@
-package by.petbank.antifraud.processor_service.model.login;
+package by.petbank.antifraud.gateway.model.login;
 
 import java.util.List;
 /*

@@ -1,4 +1,4 @@
-package by.petbank.antifraud.processor_service.model;
+package by.petbank.antifraud.processor_service.model.telemetry;
 
 public record NavigationTransactionContext(
         String currentScreenId,           // Идентификатор текущего экрана (например, "CARD_TO_CARD_TRANSFER")

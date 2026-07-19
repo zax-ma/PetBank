@@ -24,6 +24,7 @@
 	<modules>
 		<module>antifraud-processor-service</module>
 		<module>antifraud-transaction-service</module>
+		<module>antifraud-gateway</module>
 	</modules>
 	<scm>
 		<connection/>

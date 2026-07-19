@@ -1,4 +1,4 @@
-package by.petbank.antifraud.processor_service.model.telemetry;
+package by.petbank.antifraud.gateway.model.telemetry;
 
 public record BehaviorMetrics(
         long timestampMs,

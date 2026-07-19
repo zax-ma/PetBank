@@ -1,12 +1,10 @@
-package by.petbank.antifraud.processor_service.model.login;
-
-import java.time.Instant;
+package by.petbank.antifraud.gateway.model.login;
 
 public record LoginBindingContext(
-        String sessionId,          // Создается мобильным приложением при старте
-        String retailId,           // Возвращается бэкендом банка после успешного логина
-        long loginTimestampMs,    // Время входа
-        String ipAddress,          // Сетевой IP для базовой гео-проверки
+        String sessionId,
+        String retailId,
+        long loginTimestampMs,
+        String ipAddress,
         int appBuildVersion,
         String fingerPrint,
         DeviceEnvironmentContext deviceContext,

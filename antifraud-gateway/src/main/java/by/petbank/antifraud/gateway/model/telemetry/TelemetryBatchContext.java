@@ -1,6 +1,4 @@
-package by.petbank.antifraud.processor_service.model.telemetry;
-
-import by.petbank.antifraud.processor_service.model.login.DeviceEnvironmentContext;
+package by.petbank.antifraud.gateway.model.telemetry;
 
 import java.util.List;
 

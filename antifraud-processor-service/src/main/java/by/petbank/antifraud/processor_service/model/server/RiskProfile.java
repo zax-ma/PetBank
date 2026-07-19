@@ -1,4 +1,4 @@
-package by.petbank.antifraud.processor_service.model;
+package by.petbank.antifraud.processor_service.model.server;
 
 public record RiskProfile(
         int suspiciousActivityScore,
@@ -6,5 +6,6 @@ public record RiskProfile(
         double communityRiskScore,
         boolean linkedToKnownBlackList,
         boolean suspiciousLocation,
-        boolean suspiciousIp) {
-}
+        boolean suspiciousIp,
+        boolean isNewDeviceForUser
+) {}

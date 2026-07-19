@@ -1,4 +1,4 @@
-package by.petbank.antifraud.gateway.properties;
+package by.petbank.antifraud.gateway.model.properties;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 

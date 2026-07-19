@@ -1,5 +1,10 @@
 package by.petbank.antifraud.processor_service.model;
 
+import by.petbank.antifraud.processor_service.model.login.DeviceEnvironmentContext;
+import by.petbank.antifraud.processor_service.model.telemetry.BehaviorMetrics;
+import by.petbank.antifraud.processor_service.model.telemetry.NavigationTransactionContext;
+import by.petbank.antifraud.processor_service.model.telemetry.NetworkGeoContext;
+
 import java.time.Instant;
 
 public record UserSessionContext(

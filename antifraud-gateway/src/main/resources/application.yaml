@@ -1,0 +1,22 @@
+server:
+  port: 8085
+
+spring:
+  application:
+    name: antifraud-gateway
+  main:
+    keep-alive: true
+  threads:
+    virtual:
+      enabled: true
+
+app:
+  kafka:
+    bootstrap-servers: localhost:9095
+    telemetry-topic: af-telemetry-events
+  rate-limits:
+    ip-limit: 60
+    session-limit: 6
+    window: 1m
+  session:
+    ttl: 30m
