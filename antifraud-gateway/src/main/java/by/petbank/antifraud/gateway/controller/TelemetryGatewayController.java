@@ -1,6 +1,6 @@
 package by.petbank.antifraud.gateway.controller;
 
-import by.petbank.antifraud.gateway.KafkaTelemetryDispatcher;
+import by.petbank.antifraud.gateway.service.KafkaGatewayDispatcher;
 import by.petbank.antifraud.gateway.config.JacksonConfig;
 import by.petbank.antifraud.gateway.exception.JsonProcessingException;
 import by.petbank.antifraud.gateway.model.telemetry.TelemetryBatchContext;
@@ -23,17 +23,18 @@ import tools.jackson.databind.ObjectMapper;
 @RequestMapping("/api/v1/telemetry")
 @RequiredArgsConstructor
 public class TelemetryGatewayController {
-    private final KafkaTelemetryDispatcher kafkaTelemetryDispatcher;
+    private final KafkaGatewayDispatcher kafkaGatewayDispatcher;
     private final ClientSessionService sessionService;
     private final RateLimiterService rateLimiterService;
     private final ObjectMapper mapper = JacksonConfig.getOptimizedMapper();
+    private static final String TELEMETRY_TOPIC = "antifraud-telemetry-events";
 
     @PostMapping("/biometrics")
     public ResponseEntity<String> handleBioMetricsRequest(HttpServletRequest request,
                                                                 @RequestBody byte[] rawBody) {
 
         String clientIp = NetworkUtils.getRealIp(request);
-        if (rateLimiterService.isBruteForce(clientIp, "/biometrics")) {
+        if (rateLimiterService.isIpRateLimited(clientIp, "/biometrics")) {
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body("Превышено допустимое количество запросов с одного IP");
         }
 
@@ -46,7 +47,7 @@ public class TelemetryGatewayController {
                 return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body("Превышено допустимое количество запросов на проверку сессии");
             }
 
-            kafkaTelemetryDispatcher.sendTelemetryAsync(routingKey, rawBody);
+            kafkaGatewayDispatcher.sendAsync(TELEMETRY_TOPIC, routingKey, rawBody);
             return ResponseEntity.status(HttpStatus.ACCEPTED).body("Accepted");
 
         } catch (JsonProcessingException e) {

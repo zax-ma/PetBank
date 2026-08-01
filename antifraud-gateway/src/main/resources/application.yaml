@@ -15,8 +15,8 @@ app:
     bootstrap-servers: localhost:9095
     telemetry-topic: af-telemetry-events
   rate-limits:
-    ip-limit: 60
-    session-limit: 6
+    ip-limit: 30
+    session-limit: 2
     window: 1m
   session:
     ttl: 30m

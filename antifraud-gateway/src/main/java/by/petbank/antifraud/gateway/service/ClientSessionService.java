@@ -23,7 +23,7 @@ public class ClientSessionService {
     private final SessionProperties properties;
 
     /**
-     * Проверка IP-адреса по жесткому черному списку в Redis (O(1) через SET)
+     * Проверка IP-адреса по черному списку в Redis
      */
     public boolean isIpBlacklisted(String ip) {
         try {
@@ -35,7 +35,7 @@ public class ClientSessionService {
     }
 
     /**
-     * Проверка DeviceId по жесткому черному списку в Redis (O(1) через SET)
+     * Проверка DeviceId по черному списку в Redis
      */
     public boolean isDeviceBlacklisted(String deviceId) {
         try {
@@ -60,7 +60,6 @@ public class ClientSessionService {
 
     /**
      * Инициализация сессии, сохранение статики девайса/гео и создание стартового профиля риска.
-     * Используется Redis Pipeline для максимальной скорости на 1000 TPS.
      */
     public void createUserSession(LoginBindingContext ctx) {
         String retailId = ctx.retailId();
