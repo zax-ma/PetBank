@@ -4,7 +4,6 @@ import by.petbank.antifraud.gateway.config.JacksonConfig;
 import by.petbank.antifraud.gateway.exception.JsonProcessingException;
 import by.petbank.antifraud.gateway.model.login.LoginBindingContext;
 import by.petbank.antifraud.gateway.service.ClientSessionService;
-import by.petbank.antifraud.gateway.service.RateLimiterService;
 import by.petbank.antifraud.gateway.utils.NetworkUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -15,7 +14,11 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.request.async.DeferredResult;
 import tools.jackson.databind.ObjectMapper;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
 @Slf4j
 @RestController
@@ -23,35 +26,62 @@ import tools.jackson.databind.ObjectMapper;
 @RequiredArgsConstructor
 public class LoginGatewayController {
     private final ClientSessionService sessionService;
-    private final RateLimiterService rateLimiterService;
+    private final Executor antifraudExecutor;
     private final ObjectMapper mapper = JacksonConfig.getOptimizedMapper();
 
     @PostMapping("/login-binding")
-    public ResponseEntity<String> bindLoginContext(
+    public DeferredResult<ResponseEntity<String>> bindLoginContext(
             HttpServletRequest request,
             @RequestBody byte[] rawBody) {
 
+        DeferredResult<ResponseEntity<String>> deferredResult = new DeferredResult<>(2000L);
         String clientIp = NetworkUtils.getRealIp(request);
 
-        if (rateLimiterService.isIpRateLimited(clientIp, "/login-binding")) {
-            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body("Too many login attempts");
-        }
+        deferredResult.onTimeout(() ->
+                deferredResult.setErrorResult(ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body("Timeout")));
 
-        if (sessionService.isIpBlacklisted(clientIp)) {
-            log.warn("Попытка входа с заблокированного IP: {}", clientIp);
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Access denied");
-        }
-        try {
-            LoginBindingContext loginContext = mapper.readValue(rawBody, LoginBindingContext.class);
-            if (sessionService.isDeviceBlacklisted(loginContext.deviceContext().deviceId())) {
-                log.warn("Попытка входа с заблокированного устройства: {}", loginContext.deviceContext().deviceId());
-                return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Device is blacklisted");
+        CompletableFuture.runAsync(() -> {
+            try {
+                LoginBindingContext loginContext = mapper.readValue(rawBody, LoginBindingContext.class);
+
+                sessionService.isIpBlacklisted(clientIp)
+                        .thenComposeAsync(isIpBanned -> {
+                            if (isIpBanned) {
+                                log.warn("Попытка входа с заблокированного IP: {}", clientIp);
+                                deferredResult.setResult(ResponseEntity.status(HttpStatus.FORBIDDEN).body("Access denied"));
+                                return CompletableFuture.completedFuture(null);
+                            }
+
+                            return sessionService.isDeviceBlacklisted(loginContext.deviceContext().deviceId())
+                                    .thenComposeAsync(isDeviceBanned -> {
+                                        if (isDeviceBanned) {
+                                            log.warn("Попытка входа с заблокированного устройства: {}", loginContext.deviceContext().deviceId());
+                                            deferredResult.setResult(ResponseEntity.status(HttpStatus.FORBIDDEN).body("Device is blacklisted"));
+                                            return CompletableFuture.completedFuture(null);
+                                        }
+
+                                        return sessionService.createUserSession(loginContext)
+                                                .thenAccept(v -> {
+                                                    deferredResult.setResult(ResponseEntity.ok("Session initialized"));
+                                                });
+                                    }, antifraudExecutor);
+                        }, antifraudExecutor)
+                        .exceptionally(ex -> {
+                            log.error("Критическая ошибка внутри асинпотоковой цепочки логина", ex);
+                            deferredResult.setResult(ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("Internal error"));
+                            return null;
+                        });
+            } catch (JsonProcessingException e) {
+                deferredResult.setResult(ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Invalid login payload"));
+            } catch (Exception e) {
+                log.error("Внутренняя ошибка при обработке логина", e);
+                deferredResult.setResult(ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("Internal error"));
             }
-            sessionService.createUserSession(loginContext);
-            return ResponseEntity.ok("Session initialized");
+        }, antifraudExecutor);
 
-        } catch (JsonProcessingException e) {
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Invalid login payload");
-        }
+        return deferredResult;
     }
 }
+
+
+

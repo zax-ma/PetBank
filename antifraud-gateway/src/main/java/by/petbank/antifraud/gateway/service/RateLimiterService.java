@@ -15,15 +15,6 @@ public class RateLimiterService {
 
     private final StringRedisTemplate redisTemplate;
     private final RateLimitProperties properties;
-    /**
-     * Проверка лимита для IP-адреса (Защита от DDoS и распределенного брутфорса)
-     */
-    public boolean isIpRateLimited(String ip, String endpoint) {
-        String redisKey = "rl:ip:" + endpoint + ":" + ip;
-        long ipLimit = properties.ipLimit();
-        Duration timeWindow = properties.window();
-        return isLimited(redisKey, ipLimit, timeWindow);
-    }
 
     /**
      * Проверка лимита для конкретной сессии/пользователя
@@ -36,7 +27,7 @@ public class RateLimiterService {
     }
 
     /**
-     * Атомарный инкремент с установкой TTL .
+     * Атомарный инкремент с установкой TTL
      */
     private boolean isLimited(String key, long maxLimit, Duration ttl) {
         try {

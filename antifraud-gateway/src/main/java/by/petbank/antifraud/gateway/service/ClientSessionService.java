@@ -3,121 +3,142 @@ package by.petbank.antifraud.gateway.service;
 import by.petbank.antifraud.gateway.config.JacksonConfig;
 import by.petbank.antifraud.gateway.model.login.LoginBindingContext;
 import by.petbank.antifraud.gateway.model.properties.SessionProperties;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import io.lettuce.core.api.StatefulRedisConnection;
+import io.lettuce.core.api.async.RedisAsyncCommands;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.core.RedisCallback;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
-import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class ClientSessionService {
 
-    private final StringRedisTemplate redisTemplate;
+    private final StatefulRedisConnection<String, String> redisConnection;
     private final ObjectMapper mapper = JacksonConfig.getOptimizedMapper();
     private final SessionProperties properties;
+    private final Cache<String, Boolean> localBlacklistRegistry = Caffeine.newBuilder()
+            .expireAfterWrite(10, TimeUnit.MINUTES)
+            .maximumSize(500_000)
+            .build();
+
 
     /**
      * Проверка IP-адреса по черному списку в Redis
      */
-    public boolean isIpBlacklisted(String ip) {
-        try {
-            return Boolean.TRUE.equals(redisTemplate.opsForSet().isMember("af:blacklist:ips", ip));
-        } catch (Exception e) {
-            log.error("Ошибка проверки черного списка IP в Redis для: {}. Пропускаем (Fail-Open)", ip, e);
-            return false; // Паттерн Fail-Open банковского уровня
-        }
+    public CompletableFuture<Boolean> isIpBlacklisted(String ip) {
+        String cacheKey = "ip:" + ip;
+
+        return  redisConnection.async().sismember("af:blacklist:ips", ip)
+                .toCompletableFuture()
+                .thenApply(isMember -> {
+                    if (Boolean.TRUE.equals(isMember)){
+                        localBlacklistRegistry.put(cacheKey, true);
+                        return true;
+                    }
+                    return false;
+                })
+                .exceptionally(ex -> {
+                    Boolean isLocal = localBlacklistRegistry.getIfPresent(cacheKey);
+                    log.error("Ошибка проверки черного списка IP в Redis для: {}. Проверка в Caffeine", ip, ex);
+                    return isLocal != null && isLocal;
+                });
     }
 
     /**
      * Проверка DeviceId по черному списку в Redis
      */
-    public boolean isDeviceBlacklisted(String deviceId) {
-        try {
-            return Boolean.TRUE.equals(redisTemplate.opsForSet().isMember("af:blacklist:devices", deviceId));
-        } catch (Exception e) {
-            log.error("Ошибка проверки черного списка устройств в Redis для: {}. Пропускаем (Fail-Open)", deviceId, e);
-            return false;
-        }
+    public CompletableFuture<Boolean> isDeviceBlacklisted(String deviceId) {
+        String cacheKey = "dev:" + deviceId;
+        return  redisConnection.async().sismember("af:blacklist:devices", deviceId)
+                .toCompletableFuture()
+                .thenApply(isMember -> {
+                    if (Boolean.TRUE.equals(isMember)){
+                        localBlacklistRegistry.put(cacheKey, true);
+                        return true;
+                    }
+                    return false;
+                })
+                .exceptionally(ex -> {
+                    Boolean isLocal = localBlacklistRegistry.getIfPresent(cacheKey);
+                    log.error("Ошибка проверки черного списка устройств в Redis для: {}. Проверка в Caffeine", deviceId, ex);
+                    return isLocal != null && isLocal;
+                });
     }
 
-    /**
-     * Быстрый поиск retailId по sessionId для входящих батчей телеметрии
-     */
-    public String getRetailIdBySession(String sessionId) {
-        try {
-            return redisTemplate.opsForValue().get("af:session_mapping:" + sessionId);
-        } catch (Exception e) {
-            log.error("Ошибка поиска маппинга сессии {} в Redis", sessionId, e);
-            return null;
-        }
+    public CompletableFuture<String> getRetailIdBySession(String sessionId) {
+        RedisAsyncCommands<String, String> asyncCommands = redisConnection.async();
+
+        return asyncCommands.get("af:session_mapping:" + sessionId)
+                .toCompletableFuture()
+                .exceptionally(e -> {
+                    log.error("Ошибка поиска маппинга сессии {} в Redis", sessionId, e);
+                    return null;
+                });
     }
 
     /**
      * Инициализация сессии, сохранение статики девайса/гео и создание стартового профиля риска.
      */
-    public void createUserSession(LoginBindingContext ctx) {
+    public CompletableFuture<Void> createUserSession(LoginBindingContext ctx) {
         String retailId = ctx.retailId();
         String sessionId = ctx.sessionId();
-
-        // Формируем составные (иерархические) ключи с общим корнем retailId
         String staticDeviceKey = "retail:" + retailId + ":device_static";
         String riskProfileKey = "retail:" + retailId + ":risk_profile";
         String mappingKey = "af:session_mapping:" + sessionId;
+        long sessionTtlSeconds = properties.ttl().toSeconds();
 
         try {
-            // Сериализуем список подозрительных приложений один раз перед пайплайном
             String suspiciousAppsJson = mapper.writeValueAsString(ctx.deviceContext().suspiciousAppsFlags());
 
-            // Запускаем Redis Pipeline (все команды улетят в Redis в одном TCP-пакете)
-            redisTemplate.executePipelined((RedisCallback<Object>) connection -> {
-                Duration sessionTtl = properties.ttl();
-                // 1. Сохраняем маппинг sessionId -> retailId для быстрого роутинга телеметрии
-                byte[] rawMappingKey = mappingKey.getBytes();
-                connection.stringCommands().set(rawMappingKey, retailId.getBytes());
-                connection.keyCommands().expire(rawMappingKey, sessionTtl.toSeconds());
+            RedisAsyncCommands<String, String> asyncCommands = redisConnection.async();
+            CompletableFuture<Boolean> mappingFuture = asyncCommands.set(mappingKey, retailId)
+                            .thenCompose(res -> asyncCommands.expire(mappingKey, sessionTtlSeconds))
+                            .toCompletableFuture();
 
-                // 2. Сохраняем статический профиль устройства (Hash)
-                byte[] rawDeviceKey = staticDeviceKey.getBytes();
-                connection.hashCommands().hMSet(rawDeviceKey, Map.of(
-                        "deviceId".getBytes(), ctx.deviceContext().deviceId().getBytes(),
-                        "fingerPrint".getBytes(), ctx.fingerPrint().getBytes(),
-                        "osName".getBytes(), ctx.deviceContext().osName().getBytes(),
-                        "osVersion".getBytes(), ctx.deviceContext().osVersion().getBytes(),
-                        "deviceModel".getBytes(), ctx.deviceContext().deviceModel().getBytes(),
-                        "appBuildVersion".getBytes(), String.valueOf(ctx.appBuildVersion()).getBytes(),
-                        "suspiciousApps".getBytes(), suspiciousAppsJson.getBytes()
-                ));
-                connection.keyCommands().expire(rawDeviceKey, sessionTtl.toSeconds());
+            Map<String, String> deviceMap = Map.of(
+                    "deviceId", ctx.deviceContext().deviceId(),
+                    "fingerPrint", ctx.fingerPrint(),
+                    "osName", ctx.deviceContext().osName(),
+                    "osVersion", ctx.deviceContext().osVersion(),
+                    "deviceModel", ctx.deviceContext().deviceModel(),
+                    "appBuildVersion", String.valueOf(ctx.appBuildVersion()),
+                    "suspiciousApps", suspiciousAppsJson
+            );
+            CompletableFuture<Boolean> deviceFuture = asyncCommands.hset(staticDeviceKey, deviceMap)
+                    .thenCompose(res -> asyncCommands.expire(staticDeviceKey, sessionTtlSeconds))
+                    .toCompletableFuture();
 
-                // 3. Инициализируем стартовый профиль риска (RiskProfile) для этого юзера
-                // Изначально все флаги чистые (false/0), Python ML обновит их в процессе
-                byte[] rawRiskKey = riskProfileKey.getBytes();
-                connection.hashCommands().hMSet(rawRiskKey, Map.of(
-                        "sessionId".getBytes(), sessionId.getBytes(),
-                        "loginTimestampMs".getBytes(), String.valueOf(ctx.loginTimestampMs()).getBytes(),
-                        "initialIp".getBytes(), ctx.ipAddress().getBytes(),
-                        "latitude".getBytes(), String.valueOf(ctx.locationMetrics().latitude()).getBytes(),
-                        "longitude".getBytes(), String.valueOf(ctx.locationMetrics().longitude()).getBytes(),
-                        "suspiciousActivityScore".getBytes(), "0.0".getBytes(), // Стартовый ML скор
-                        "linkedToKnownBlackList".getBytes(), "false".getBytes()
-                ));
-                connection.keyCommands().expire(rawRiskKey, sessionTtl.toSeconds());
+            Map<String, String> riskMap = Map.of(
+                    "sessionId", sessionId,
+                    "loginTimestampMs", String.valueOf(ctx.loginTimestampMs()),
+                    "initialIp", ctx.ipAddress(),
+                    "latitude", String.valueOf(ctx.locationMetrics().latitude()),
+                    "longitude", String.valueOf(ctx.locationMetrics().longitude()),
+                    "suspiciousActivityScore", "0.0",
+                    "linkedToKnownBlackList", "false"
+            );
+            CompletableFuture<Boolean> riskFuture = asyncCommands.hset(riskProfileKey, riskMap)
+                    .thenCompose(res -> asyncCommands.expire(riskProfileKey, sessionTtlSeconds))
+                    .toCompletableFuture();
 
-                return null; // Пайплайн возвращает список ответов, нам они тут не нужны
-            });
-
-            log.info("Успешно создана антифрод-сессия для пользователя: {}, сессия: {}", retailId, sessionId);
+            return CompletableFuture.allOf(mappingFuture, deviceFuture, riskFuture)
+                    .thenAccept(v -> log.info("Успешно создана антифрод-сессия для пользователя: {}, сессия: {}", retailId, sessionId))
+                    .exceptionally(ex -> {
+                        log.error("КРИТИЧЕСКИЙ СБОЙ REDIS: Не удалось инициализировать сессию для юзера: {}", retailId, ex);
+                        throw new RuntimeException("Anti-fraud session initialization failed due to infrastructure error", ex);
+                    });
 
         } catch (Exception e) {
-            log.error("Критическая ошибка инициализации сессии в Redis для юзера: {}", retailId, e);
-            // Здесь можно бросить кастомное исключение, но помним, что на шлюзе
-            // лучше логировать инцидент, а не ломать логин легитимному клиенту, если это сетевой сбой кэша.
+            log.error("Ошибка сериализации или подготовки данных для Redis, юзер: {}", retailId, e);
+            return CompletableFuture.failedFuture(e);
         }
     }
 }
