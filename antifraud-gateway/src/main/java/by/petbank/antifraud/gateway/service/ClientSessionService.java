@@ -29,7 +29,6 @@ public class ClientSessionService {
             .maximumSize(500_000)
             .build();
 
-
     /**
      * Проверка IP-адреса по черному списку в Redis
      */
@@ -87,7 +86,7 @@ public class ClientSessionService {
     /**
      * Инициализация сессии, сохранение статики девайса/гео и создание стартового профиля риска.
      */
-    public CompletableFuture<Void> createUserSession(LoginBindingContext ctx) {
+    public CompletableFuture<Void> createUserSession(LoginBindingContext ctx, boolean isInBlackList) {
         String retailId = ctx.retailId();
         String sessionId = ctx.sessionId();
         String staticDeviceKey = "retail:" + retailId + ":device_static";
@@ -97,45 +96,40 @@ public class ClientSessionService {
 
         try {
             String suspiciousAppsJson = mapper.writeValueAsString(ctx.deviceContext().suspiciousAppsFlags());
-
             RedisAsyncCommands<String, String> asyncCommands = redisConnection.async();
-            CompletableFuture<Boolean> mappingFuture = asyncCommands.set(mappingKey, retailId)
-                            .thenCompose(res -> asyncCommands.expire(mappingKey, sessionTtlSeconds))
-                            .toCompletableFuture();
-
-            Map<String, String> deviceMap = Map.of(
-                    "deviceId", ctx.deviceContext().deviceId(),
-                    "fingerPrint", ctx.fingerPrint(),
-                    "osName", ctx.deviceContext().osName(),
-                    "osVersion", ctx.deviceContext().osVersion(),
-                    "deviceModel", ctx.deviceContext().deviceModel(),
-                    "appBuildVersion", String.valueOf(ctx.appBuildVersion()),
-                    "suspiciousApps", suspiciousAppsJson
-            );
-            CompletableFuture<Boolean> deviceFuture = asyncCommands.hset(staticDeviceKey, deviceMap)
-                    .thenCompose(res -> asyncCommands.expire(staticDeviceKey, sessionTtlSeconds))
-                    .toCompletableFuture();
-
-            Map<String, String> riskMap = Map.of(
-                    "sessionId", sessionId,
-                    "loginTimestampMs", String.valueOf(ctx.loginTimestampMs()),
-                    "initialIp", ctx.ipAddress(),
-                    "latitude", String.valueOf(ctx.locationMetrics().latitude()),
-                    "longitude", String.valueOf(ctx.locationMetrics().longitude()),
-                    "suspiciousActivityScore", "0.0",
-                    "linkedToKnownBlackList", "false"
-            );
-            CompletableFuture<Boolean> riskFuture = asyncCommands.hset(riskProfileKey, riskMap)
-                    .thenCompose(res -> asyncCommands.expire(riskProfileKey, sessionTtlSeconds))
-                    .toCompletableFuture();
-
-            return CompletableFuture.allOf(mappingFuture, deviceFuture, riskFuture)
+            return asyncCommands.set(mappingKey, retailId)
+                    .thenCompose(res -> asyncCommands.expire(mappingKey, sessionTtlSeconds))
+                    .thenCompose( res -> {
+                        Map<String, String> deviceMap = Map.of(
+                                "deviceId", ctx.deviceContext().deviceId(),
+                                "fingerPrint", ctx.fingerPrint(),
+                                "osName", ctx.deviceContext().osName(),
+                                "osVersion", ctx.deviceContext().osVersion(),
+                                "deviceModel", ctx.deviceContext().deviceModel(),
+                                "appBuildVersion", String.valueOf(ctx.appBuildVersion()),
+                                "suspiciousApps", suspiciousAppsJson
+                        );
+                        return asyncCommands.hset(staticDeviceKey, deviceMap)
+                                .thenCompose(r -> asyncCommands.expire(staticDeviceKey, sessionTtlSeconds));
+                    })
+                    .thenCompose( res -> {
+                        Map<String, String> riskMap = Map.of(
+                                "sessionId", sessionId,
+                                "loginTimestampMs", String.valueOf(ctx.loginTimestampMs()),
+                                "initialIp", ctx.ipAddress(),
+                                "latitude", String.valueOf(ctx.locationMetrics().latitude()),
+                                "longitude", String.valueOf(ctx.locationMetrics().longitude()),
+                                "suspiciousActivityScore", isInBlackList ? "1.0" : "0.0",
+                                "linkedToKnownBlackList", String.valueOf(isInBlackList)
+                        );
+                        return asyncCommands.hset(riskProfileKey, riskMap)
+                                .thenCompose(r -> asyncCommands.expire(riskProfileKey, sessionTtlSeconds));
+                    })
                     .thenAccept(v -> log.info("Успешно создана антифрод-сессия для пользователя: {}, сессия: {}", retailId, sessionId))
                     .exceptionally(ex -> {
-                        log.error("КРИТИЧЕСКИЙ СБОЙ REDIS: Не удалось инициализировать сессию для юзера: {}", retailId, ex);
+                        log.error("КРИТИЧЕСКИЙ СБОЙ REDIS (FAIL-CLOSED): Не удалось инициализировать сессию для юзера: {}", retailId, ex);
                         throw new RuntimeException("Anti-fraud session initialization failed due to infrastructure error", ex);
-                    });
-
+                    }).toCompletableFuture();
         } catch (Exception e) {
             log.error("Ошибка сериализации или подготовки данных для Redis, юзер: {}", retailId, e);
             return CompletableFuture.failedFuture(e);

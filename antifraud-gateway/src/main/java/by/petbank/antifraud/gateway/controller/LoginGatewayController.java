@@ -43,29 +43,21 @@ public class LoginGatewayController {
         CompletableFuture.runAsync(() -> {
             try {
                 LoginBindingContext loginContext = mapper.readValue(rawBody, LoginBindingContext.class);
+                String deviceId = loginContext.deviceContext().deviceId();
 
-                sessionService.isIpBlacklisted(clientIp)
-                        .thenComposeAsync(isIpBanned -> {
-                            if (isIpBanned) {
-                                log.warn("Попытка входа с заблокированного IP: {}", clientIp);
-                                deferredResult.setResult(ResponseEntity.status(HttpStatus.FORBIDDEN).body("Access denied"));
-                                return CompletableFuture.completedFuture(null);
-                            }
+                CompletableFuture<Boolean> ipCheckFuture = sessionService.isIpBlacklisted(clientIp);
+                CompletableFuture<Boolean> deviceCheckFuture = sessionService.isDeviceBlacklisted(deviceId);
 
-                            return sessionService.isDeviceBlacklisted(loginContext.deviceContext().deviceId())
-                                    .thenComposeAsync(isDeviceBanned -> {
-                                        if (isDeviceBanned) {
-                                            log.warn("Попытка входа с заблокированного устройства: {}", loginContext.deviceContext().deviceId());
-                                            deferredResult.setResult(ResponseEntity.status(HttpStatus.FORBIDDEN).body("Device is blacklisted"));
-                                            return CompletableFuture.completedFuture(null);
-                                        }
-
-                                        return sessionService.createUserSession(loginContext)
-                                                .thenAccept(v -> {
-                                                    deferredResult.setResult(ResponseEntity.ok("Session initialized"));
-                                                });
-                                    }, antifraudExecutor);
-                        }, antifraudExecutor)
+                ipCheckFuture.thenCombineAsync(deviceCheckFuture, (isIpBanned, isDeviceBanned) -> {
+                    return isIpBanned || isDeviceBanned;
+                   /* if(isDeviceBanned){
+                        log.warn("Обнаружено совпадение с черным списком: IP: {}, Device: {}", isIpBanned, isDeviceBanned);
+                    }*/
+                }, antifraudExecutor)
+                                .thenComposeAsync(isBlackListConnected -> sessionService.createUserSession(loginContext, isBlackListConnected)
+                                        .thenAccept(voidResult -> {
+                                            deferredResult.setResult(ResponseEntity.ok("Session initialized"));
+                                        }), antifraudExecutor)
                         .exceptionally(ex -> {
                             log.error("Критическая ошибка внутри асинпотоковой цепочки логина", ex);
                             deferredResult.setResult(ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("Internal error"));
@@ -78,7 +70,6 @@ public class LoginGatewayController {
                 deferredResult.setResult(ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("Internal error"));
             }
         }, antifraudExecutor);
-
         return deferredResult;
     }
 }

@@ -1,8 +1,14 @@
 package by.petbank.antifraud.gateway.model.login;
 
+/*
+* Метрики локации устройства
+* Широта (GPS)
+* Долгота (GPS)
+* Точность геолокации в метрах
+* */
 public record GPSLocationMetrics(
-        double latitude,                  // Широта (GPS)
-        double longitude,                 // Долгота (GPS)
-        double locationAccuracyMeters    // Точность геолокации в метрах
+        double latitude,
+        double longitude,
+        double locationAccuracyMeters
 ) {
 }
