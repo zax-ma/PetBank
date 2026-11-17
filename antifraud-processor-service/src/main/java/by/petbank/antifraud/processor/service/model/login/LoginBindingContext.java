@@ -1,4 +1,4 @@
-package by.petbank.antifraud.processor.service.model.login;
+package by.petbank.antifraud.gateway.model.login;
 
 public record LoginBindingContext(
         String sessionId,

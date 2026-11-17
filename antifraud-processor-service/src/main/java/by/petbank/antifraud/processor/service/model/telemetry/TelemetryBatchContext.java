@@ -1,4 +1,4 @@
-package by.petbank.antifraud.processor.service.model.telemetry;
+package by.petbank.antifraud.gateway.model.telemetry;
 
 import java.util.List;
 
