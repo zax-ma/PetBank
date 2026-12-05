@@ -2,20 +2,23 @@ package by.petbank.antifraud.processor.service.service;
 
 import by.petbank.antifraud.processor.service.repository.BlacklistsRepository;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.Set;
 
 import static by.petbank.antifraud.processor.service.utils.Constants.RedisKey.*;
 
 /**
- * Класс для проверки IP, FP, App в блэклисте,
+ * Класс для
  * выгрузки блэклистов из БД postgresql в redis
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class BlacklistCacheService {
@@ -23,62 +26,44 @@ public class BlacklistCacheService {
     private final BlacklistsRepository blacklistsRepository;
     private final StringRedisTemplate redisTemplate;
 
+    private static final String REDIS_KEY_IPS = "af:blacklist:ips";
+    private static final String REDIS_KEY_DEVICES = "af:blacklist:devices";
+    private static final String REDIS_KEY_APPS = "af:blacklist:apps";
+    private static final String REDIS_KEY_FPS = "af:blacklist:fps";
+    private static final String SYNC_LOCK_KEY = "af:lock:blacklist_sync";
+
     @EventListener(ApplicationReadyEvent.class)
     @Scheduled(fixedRate = 1800000)
-    public void warmUpCaches(){
-        Set<String> blacklistIps = blacklistsRepository.getAllBlacklistedIps();
-        Set<String> blacklistApps = blacklistsRepository.getAllBlacklistedApps();
-        Set<String> blacklistFps = blacklistsRepository.getAllBlacklistedFps();
-        if(!blacklistIps.isEmpty()){
-            redisTemplate.delete(REDIS_KEY_IPS);
-            redisTemplate.opsForSet().add(REDIS_KEY_IPS,
-                    blacklistIps.toArray(blacklistIps.toArray(new String[0])));
+    public void warmUpCaches() {
+        // Защита от одновременного запуска на нескольких инстансах processor-service
+        Boolean lockAcquired = redisTemplate.opsForValue()
+                .setIfAbsent(SYNC_LOCK_KEY, "locked", Duration.ofMinutes(5));
+        if (!Boolean.TRUE.equals(lockAcquired)) {
+            return;
         }
 
-        if(!blacklistApps.isEmpty()){
-            redisTemplate.delete(REDIS_KEY_APPS);
-            redisTemplate.opsForSet().add(REDIS_KEY_APPS,
-                    blacklistApps.toArray(blacklistApps.toArray(new String[0])));
+        try {
+            atomicReplaceSet(REDIS_KEY_IPS, blacklistsRepository.getAllBlacklistedIps());
+            atomicReplaceSet(REDIS_KEY_APPS, blacklistsRepository.getAllBlacklistedApps());
+            atomicReplaceSet(REDIS_KEY_FPS, blacklistsRepository.getAllBlacklistedFps());
+
+            log.info("Выгрузка черных списков из PostgreSQL в Redis завершена успешно");
+        } catch (Exception e) {
+            log.error("Ошибка выгрузки черных списков из PostgreSQL в Redis", e);
+        } finally {
+            redisTemplate.delete(SYNC_LOCK_KEY);
         }
+    }
 
-        if(!blacklistFps.isEmpty()){
-            redisTemplate.delete(REDIS_KEY_FPS);
-            redisTemplate.opsForSet().add(REDIS_KEY_FPS,
-                    blacklistFps.toArray(blacklistFps.toArray(new String[0])));
+    private void atomicReplaceSet(String targetKey, Set<String> values) {
+        if (values == null || values.isEmpty()) {
+            redisTemplate.delete(targetKey);
+            return;
         }
-
-    }
-
-    /**
-     *Проверка, находится ли IP в Blacklist
-     *
-     * @param ipAddress - IP-адрес устройства
-     * @return true или false
-     */
-    public boolean isIpInBlacklist(String ipAddress){
-        if(ipAddress == null || ipAddress.isBlank()) return false;
-        return redisTemplate.opsForSet().isMember(REDIS_KEY_IPS, ipAddress);
-    }
-
-    /**
-     * Проверка, установлены ли на устройстве приложения из Blacklist
-     *
-     * @param appName - наименование приложения
-     * @return true или false
-     */
-    public boolean isAppInBlacklist(String appName){
-        if(appName == null || appName.isBlank()) return false;
-        return redisTemplate.opsForSet().isMember(REDIS_KEY_APPS, appName);
-    }
-
-    /**
-     * Проверка, находится ли Fingerprint в Blacklist
-     *
-     * @param fingerPrint - fingerprint
-     * @return true или false
-     */
-    public boolean isFpInBlacklist(String fingerPrint){
-        if(fingerPrint == null || fingerPrint.isBlank()) return false;
-        return redisTemplate.opsForSet().isMember(REDIS_KEY_FPS, fingerPrint);
+        String tempKey = targetKey + ":tmp";
+        redisTemplate.delete(tempKey);
+        redisTemplate.opsForSet().add(tempKey, values.toArray(new String[0]));
+        // Атомарная подмена без окна пустого кэша
+        redisTemplate.rename(tempKey, targetKey);
     }
 }

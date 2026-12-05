@@ -1,4 +1,4 @@
-package by.petbank.antifraud.gateway.model.telemetry;
+package by.petbank.antifraud.processor.service.model.telemetry;
 /*
 Поведенческие метрики:
 время метрики
